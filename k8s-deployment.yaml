@@ -44,6 +44,23 @@ spec:
       storage: 100Mi
 
 ---
+# Partner configuration of the example. The Docker image does not ship one.
+# The partner "testuser" (password: somenicepassword) is for local testing only.
+# Replace it with your own partners before you use anything real, see Readme.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mse-config
+data:
+  shareconfig.yml: |
+    Partners:
+      - Name: testuser
+        Password: 201e34e7eda3889b4a285be3ccab2d779e572dbdf6e19fb42c5e1817ae09751c
+        Salt: f3efd5669788303fac9b466c2f71ec6a834aff49dcc8ab87086137d9bd92bf10
+        Enabled: Yes
+        Sampleset: test
+
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -64,6 +81,9 @@ spec:
         - name: mse-storage
           persistentVolumeClaim:
             claimName: mse
+        - name: mse-config
+          configMap:
+            name: mse-config
       containers:
         - name: mse
           # Pin to specific version in production to prevent breaking changes
@@ -75,14 +95,44 @@ spec:
             - containerPort: 8080
               name: mse-http
               protocol: TCP
+          # The secret "mse-secrets" is required. Create it before the deployment, see Readme.md:
+          #   Token__Secret                signs the download tokens
+          #   MongoDb__ConnectionString    connection string of the Mongodb including the credentials
+          env:
+            - name: Config__FilePath
+              value: /config/shareconfig.yml
+            - name: Token__Secret
+              valueFrom:
+                secretKeyRef:
+                  name: mse-secrets
+                  key: Token__Secret
+            - name: MongoDb__ConnectionString
+              valueFrom:
+                secretKeyRef:
+                  name: mse-secrets
+                  key: MongoDb__ConnectionString
           volumeMounts:
             - mountPath: "/mnt/sampleexportstorage/"
               name: mse-storage
+            - mountPath: /config
+              name: mse-config
+              readOnly: true
         - name: mongodb
-          image: mongo:4.0.20
+          # The Mongodb runs in the same pod as the MSE and is only reachable from there (localhost).
+          # It is intentionally NOT exposed by the service below. Authentication is enabled by setting
+          # the root user. Pin to a specific version in production.
+          image: mongo:8.0
           imagePullPolicy: IfNotPresent
           stdin: true
           tty: true
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              value: mse
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mse-secrets
+                  key: MONGO_INITDB_ROOT_PASSWORD
           ports:
             - containerPort: 27017
               name: mongodb
@@ -109,9 +159,5 @@ spec:
       protocol: TCP
       # REST API port reachable from outside of the k8s cluster
       nodePort: 32000
-    - name: mongodb-tcp
-      targetPort: 27017
-      port: 27017
-      protocol: TCP
-      # Mongodb port reachable from outside of the k8s cluster
-      nodePort: 32001
+    # The Mongodb is not exposed. To access it from your machine, use:
+    #   kubectl port-forward deployment/mse 27017:27017

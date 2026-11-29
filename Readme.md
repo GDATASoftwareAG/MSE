@@ -82,6 +82,35 @@ echo ${ARRAY[3]} | base64 -d
 # ��Ж��*�9��U��T�J�k      ёpL4�)�WO�ʕ���'���I��
 ```
 
+## Upgrade notes (breaking changes)
+
+Version 0.9.0 contains security fixes. They change the behavior of the MSE compared to 0.8.x. Check the following points
+before you update an existing installation:
+
+1. **`Token:Secret` is required.** There is no default value anymore. The MSE refuses to start, if the secret is empty, a
+   well-known example value or shorter than 64 bytes. Set a random secret, e.g. via the environment variable
+   `Token__Secret` (generate one with `openssl rand -base64 64`). Rotating the secret invalidates already issued
+   download tokens. Partners have to fetch the list again. Logins are not affected, they use Basic Auth.
+2. **The Docker image does not contain a partner configuration anymore.** The `shareconfig.yml` with the example user
+   `testuser` is no longer shipped. Provide your own partners: mount your `shareconfig.yml` and set `Config__FilePath`, or
+   set `Config__Url`. Without one of them, the MSE does not start and prints an error. The example file
+   [shareconfig.example.yml](./src/MalwareSampleExchange.Console/shareconfig.example.yml) is only used for local
+   development.
+3. **The Docker image does not run as root anymore**, but as user `app` with UID `1654`. If you upload samples to the
+   backend `File`, the storage volume must be writable for this user (see [Configuration](#configuration)).
+4. **Stricter validation.** The `sha256` of all endpoints must be a valid SHA256 (64 hex characters). Uploads
+   (`PUT /v1/sample`) are only stored, if the content matches the given `sha256`. Sample metadata
+   (`POST /v1/export-sample`) is only accepted for a `SampleSet` that is configured for at least one partner. Invalid
+   metadata, which has been stored before, is skipped in the list. Remove it from the MongoDB, e.g. find it with
+   `db.Sample.find({ Sha256: { $not: /^[0-9a-fA-F]{64}$/ } })`.
+5. **Invalid or forged download tokens** are answered with 400 or 401 instead of 500.
+6. **The example Kubernetes deployment changed.** The Mongodb is no longer exposed via NodePort 32001 and runs with
+   authentication. The secret `mse-secrets` needs the additional keys `MONGO_INITDB_ROOT_PASSWORD` and
+   `MongoDb__ConnectionString` (see [Kubernetes Deployment](#kubernetes-deployment)). If you derived your deployment from the
+   old example, make sure that your Mongodb requires authentication and is not reachable from untrusted networks. Enabling
+   authentication on an existing Mongodb data directory does not create users automatically. Create the user for the MSE
+   with `mongosh` first.
+
 ## Setup
 
 There are several methods to setup MSE in production or for testing.
@@ -90,22 +119,41 @@ There are several methods to setup MSE in production or for testing.
 
 An example deployment for Kubernetes if given in [k8s-deployment.yaml](./k8s-deployment.yaml).
 
-For ease of use, it uses NodePorts to expose the Mongodb for meta-data and the REST service to the network. If you already have K8S cluster with an ingress/load-balancer, use them instead of the NodePorts.
+For ease of use, it uses a NodePort to expose the REST service to the network. If you already have K8S cluster with an ingress/load-balancer, use it instead of the NodePort.
+
+The Mongodb runs in the same pod as the MSE with authentication enabled. It is **not** exposed to the network, because an
+exposed Mongodb gives everyone access to the sample meta data. Use `kubectl port-forward` to reach it from your machine.
+Never expose a Mongodb without authentication, especially not via a NodePort or LoadBalancer.
 
 
 - All data will be stored here: `/mnt/sampleexportstorage`
   - The folder has to be created before the deployment
 - REST API will be reachable under: `http://{your k8s host}:32000`
-- Mongodb for meta-data will be reachable under: `mongodb://{your k8s host}:32001`
+- Mongodb for meta-data is only reachable inside the pod and via `kubectl port-forward deployment/mse 27017:27017`
 
 You can find the latest image on Docker Hub: [Sample-Exchange Docker Image](https://hub.docker.com/r/gdatacyberdefense/sampleexchange/tags?page=1&ordering=last_updated)
 
+The MSE needs a secret to sign the download tokens and the credentials of the Mongodb. Create them before the deployment. The example deployment also contains
+a ConfigMap with the example partner `testuser`, which is only meant for local testing. Replace it with your own partners
+before you use real data.
+
 ```bash
+# Create the secret for signing the tokens and the Mongodb password
+# (hex encoded, so that it can be used in the connection string without escaping)
+SECRET=$(openssl rand -base64 64 | tr -d '[:space:]')
+MONGO_PASSWORD=$(openssl rand -hex 24)
+kubectl create secret generic mse-secrets \
+  --from-literal=Token__Secret="$SECRET" \
+  --from-literal=MONGO_INITDB_ROOT_PASSWORD="$MONGO_PASSWORD" \
+  --from-literal=MongoDb__ConnectionString="mongodb://mse:${MONGO_PASSWORD}@localhost:27017/?authSource=admin"
+
 # Deploy to k8s
 kubectl apply -f k8s-deployment.yaml
 
-# Fill with example data
-python3 ./src/ python3 main.py -s "/mnt/sampleexportstorage" -m "mongodb://localhost:32001"
+# Fill with example data (the Mongodb is reached via port-forward)
+kubectl port-forward deployment/mse 27017:27017 &
+python3 ./src/FillMongoWithTestData/main.py -s "/mnt/sampleexportstorage" \
+  -m "mongodb://mse:${MONGO_PASSWORD}@localhost:27017/?authSource=admin"
 
 # Fetch list with samples (set date to current)
 curl -u "testuser:somenicepassword" -X GET -k -i 'http://localhost:32000/v1/list?start=2020-09-23'
@@ -118,13 +166,27 @@ kubectl apply/delete -f k8s-deployment.yaml
 ### Local test setup
 
 The exchange API is in need of a Mongodb for storing sample meta data. You can start a database with the following command:
-`docker run -d -it --rm -p 27017:27017 mongo`.
+`docker run -d -it --rm -p 127.0.0.1:27017:27017 mongo`.
+Bind the port to `127.0.0.1` as shown. Without it, Docker publishes the unauthenticated database on all network interfaces of
+your machine. If you need authentication, add `-e MONGO_INITDB_ROOT_USERNAME=<user> -e MONGO_INITDB_ROOT_PASSWORD=<password>`
+and set `MongoDb__ConnectionString="mongodb://<user>:<password>@localhost:27017/?authSource=admin"` for the MSE.
 
 Make sure that the folder `/mnt/sampleexportstorage/` exists and execute the Python script located in this repository by typing
 `python3 ./src/FillMongoWithTestData/main.py -s "/mnt/sampleexportstorage/" -m "mongodb://localhost:27017"`.
 
 This scripts creates three benign test samples on the share and adds meta data to the Mongodb.
-Now you can start up Exchange API by changing to directory `./src/MalwareSampleExchange.Console/` and typing `dotnet run`.
+Now you can start up Exchange API by changing to directory `./src/MalwareSampleExchange.Console/` and typing:
+
+```bash
+export Token__Secret="$(openssl rand -base64 64 | tr -d '[:space:]')"
+export ASPNETCORE_ENVIRONMENT=Development
+dotnet run
+```
+
+The environment `Development` loads the [appsettings.Development.json](./src/MalwareSampleExchange.Console/appsettings.Development.json),
+which uses the example partner `testuser` (password `somenicepassword`) from
+[shareconfig.example.yml](./src/MalwareSampleExchange.Console/shareconfig.example.yml). This partner is only available in
+this local setup. If you start the MSE in your IDE, set the same environment variables in the run configuration.
 
 ## Configuration
 
@@ -132,7 +194,7 @@ To configure the MSE itself, the [appsettings.json](./src/MalwareSampleExchange.
 ```json
 {
   "Token": {
-    "Secret": "PutSomeNiceSecretHere", // The global secret used to "sign" the JWTs. Only you must know it.
+    "Secret": "", // Required. The global secret used to "sign" the JWTs. Only you must know it. At least 64 bytes of random data, there is no default.
     "Expiration": "1.00:00:00" // The expiration timespan with format "d.hh:mm:ss". If the time expired, the token is invalid and cannot be used anymore. 
   },
   "Upload": {
@@ -143,7 +205,7 @@ To configure the MSE itself, the [appsettings.json](./src/MalwareSampleExchange.
     "FilePath": "shareconfig.yml" // The file used to configure users and sample-sets.
   },
   "MongoDb": {
-    "ConnectionString": "mongodb://localhost:27017", // Connection string to the MongoDB
+    "ConnectionString": "mongodb://localhost:27017", // Connection string to the MongoDB. Use credentials, if the MongoDB is not only reachable locally, and set it via MongoDb__ConnectionString instead of the file.
     "DatabaseName": "Sample", // Database name in the MongoDB.
     "CollectionName": "Sample" // Collection name in the MongoDB database.
   },
@@ -153,8 +215,10 @@ To configure the MSE itself, the [appsettings.json](./src/MalwareSampleExchange.
   }
 }
 ```
+The MSE refuses to start, if `Token:Secret` is empty, a well-known example value or shorter than 64 bytes. Generate one e.g. with `openssl rand -base64 64`.
+
 All settings can be overwritten by **environment variables**. This is useful, if you want to run the Docker image directly of in Kubernetes, where editing the `appsettings.json` is not feasible.
-For example `Token__Secret="PutSomeNiceSecretHere`. The delimiter for sub-sections is the **double underscore** `__` in env. vars.
+For example `Token__Secret="<random value>"`. The delimiter for sub-sections is the **double underscore** `__` in env. vars.
 
 The `Storage` must have a specific folder structure. All files have to be named after their **SHA256**. The folder structure consists of the first hex byte of the SHA256, which contains the second hex byte of the SHA256 as a sub-folder. In the sub-folder the sample itself is stored.
 
@@ -173,8 +237,22 @@ The `Storage` must have a specific folder structure. All files have to be named 
   - /FF
 ```
 
-For the configuration of users and their corresponding data sets, the [shareconfig.yaml](./src/MalwareSampleExchange.Console/sh
-) is used. The MongoDB does not know about any users, it only contains samples which belong to a set.
+The Docker image does not run as root, but as the user `app` with the UID `1654`. A mounted storage for the backend `File` is
+read by this user. If samples are uploaded (`PUT /v1/sample`), the storage volume must be **writable for UID 1654**, e.g. with
+`chown -R 1654:1654 /mnt/sampleexportstorage` or, in Kubernetes, with `securityContext.fsGroup: 1654`. Otherwise the upload
+fails with a 500. If you set another user (`docker run --user`, `runAsUser`), the volume must be writable for that user instead.
+
+Sample metadata (`POST /v1/export-sample`) is only accepted for a valid SHA256 and for a `SampleSet` that is configured for at
+least one partner in the `shareconfig.yml`. Add the sample set to a partner before samples are imported into it.
+
+On upload, the content is verified against the given `sha256`. A sample is only stored, if its SHA256 matches, otherwise the
+upload is rejected with a 400.
+
+The Docker image does **not** contain a partner configuration. Mount your own `shareconfig.yml` and set `Config__FilePath`
+(e.g. `Config__FilePath=/config/shareconfig.yml`), or provide the configuration via `Config__Url`. Otherwise the MSE does
+not start.
+
+For the configuration of users and their corresponding data sets, a `shareconfig.yml` is used (see [shareconfig.example.yml](./src/MalwareSampleExchange.Console/shareconfig.example.yml)). The MongoDB does not know about any users, it only contains samples which belong to a set.
 
 ```yaml
 # Example sharedconfig.yaml with two exchange partners
