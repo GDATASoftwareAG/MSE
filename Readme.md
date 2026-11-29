@@ -132,7 +132,7 @@ To configure the MSE itself, the [appsettings.json](./src/MalwareSampleExchange.
 ```json
 {
   "Token": {
-    "Secret": "PutSomeNiceSecretHere", // The global secret used to "sign" the JWTs. Only you must know it.
+    "Secret": "", // Required. The global secret used to "sign" the JWTs. Only you must know it. At least 64 bytes of random data, there is no default.
     "Expiration": "1.00:00:00" // The expiration timespan with format "d.hh:mm:ss". If the time expired, the token is invalid and cannot be used anymore. 
   },
   "Upload": {
@@ -153,8 +153,10 @@ To configure the MSE itself, the [appsettings.json](./src/MalwareSampleExchange.
   }
 }
 ```
+The MSE refuses to start, if `Token:Secret` is empty, a well-known example value or shorter than 64 bytes. Generate one e.g. with `openssl rand -base64 64`.
+
 All settings can be overwritten by **environment variables**. This is useful, if you want to run the Docker image directly of in Kubernetes, where editing the `appsettings.json` is not feasible.
-For example `Token__Secret="PutSomeNiceSecretHere`. The delimiter for sub-sections is the **double underscore** `__` in env. vars.
+For example `Token__Secret="<random value>"`. The delimiter for sub-sections is the **double underscore** `__` in env. vars.
 
 The `Storage` must have a specific folder structure. All files have to be named after their **SHA256**. The folder structure consists of the first hex byte of the SHA256, which contains the second hex byte of the SHA256 as a sub-folder. In the sub-folder the sample itself is stored.
 
