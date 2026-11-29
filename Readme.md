@@ -175,6 +175,14 @@ The `Storage` must have a specific folder structure. All files have to be named 
   - /FF
 ```
 
+The Docker image does not run as root, but as the user `app` with the UID `1654`. A mounted storage for the backend `File` is
+read by this user. If samples are uploaded (`PUT /v1/sample`), the storage volume must be **writable for UID 1654**, e.g. with
+`chown -R 1654:1654 /mnt/sampleexportstorage` or, in Kubernetes, with `securityContext.fsGroup: 1654`. Otherwise the upload
+fails with a 500. If you set another user (`docker run --user`, `runAsUser`), the volume must be writable for that user instead.
+
+On upload, the content is verified against the given `sha256`. A sample is only stored, if its SHA256 matches, otherwise the
+upload is rejected with a 400.
+
 For the configuration of users and their corresponding data sets, the [shareconfig.yaml](./src/MalwareSampleExchange.Console/sh
 ) is used. The MongoDB does not know about any users, it only contains samples which belong to a set.
 
