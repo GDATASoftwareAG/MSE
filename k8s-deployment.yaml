@@ -77,6 +77,11 @@ spec:
       labels:
         app: mse
     spec:
+      # The MSE image runs as user "app" (UID 1654). fsGroup makes the sample storage writable for uploads.
+      # Kubernetes does not apply fsGroup to hostPath volumes: for the hostPath example above, run
+      # "chown -R 1654:1654 /mnt/sampleexportstorage" on the node instead.
+      securityContext:
+        fsGroup: 1654
       volumes:
         - name: mse-storage
           persistentVolumeClaim:
@@ -84,6 +89,9 @@ spec:
         - name: mse-config
           configMap:
             name: mse-config
+        # Writable scratch space (e.g. buffered uploads), because the root filesystem of the MSE is read-only.
+        - name: mse-tmp
+          emptyDir: {}
       containers:
         - name: mse
           # Pin to specific version in production to prevent breaking changes
@@ -91,6 +99,16 @@ spec:
           imagePullPolicy: IfNotPresent
           stdin: true
           tty: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1654
+            runAsGroup: 1654
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
           ports:
             - containerPort: 8080
               name: mse-http
@@ -117,6 +135,8 @@ spec:
             - mountPath: /config
               name: mse-config
               readOnly: true
+            - mountPath: /tmp
+              name: mse-tmp
         - name: mongodb
           # The Mongodb runs in the same pod as the MSE and is only reachable from there (localhost).
           # It is intentionally NOT exposed by the service below. Authentication is enabled by setting

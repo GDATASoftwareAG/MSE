@@ -109,7 +109,8 @@ before you update an existing installation:
    `MongoDb__ConnectionString` (see [Kubernetes Deployment](#kubernetes-deployment)). If you derived your deployment from the
    old example, make sure that your Mongodb requires authentication and is not reachable from untrusted networks. Enabling
    authentication on an existing Mongodb data directory does not create users automatically. Create the user for the MSE
-   with `mongosh` first.
+   with `mongosh` first. The MSE container runs as UID `1654` with a read-only root filesystem, no capabilities and
+   `allowPrivilegeEscalation: false`. Only the sample storage and `/tmp` (an `emptyDir` for buffered uploads) are writable.
 
 ## Setup
 
