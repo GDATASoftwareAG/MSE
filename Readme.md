@@ -112,9 +112,22 @@ before you update an existing installation:
    with `mongosh` first. The MSE container runs as UID `1654` with a read-only root filesystem, no capabilities and
    `allowPrivilegeEscalation: false`. Only the sample storage and `/tmp` (an `emptyDir` for buffered uploads) are writable.
 
-### MongoDB driver update
+### MongoDB and Kubernetes changes
 
 1. **MongoDB 4.4 or newer is required**, because of the update of the MongoDB driver.
+2. **The example Kubernetes deployment did not persist the database.** The volume of the MongoDB container was mounted
+   at the wrong path, so the metadata was lost when the pod was recreated. It is now stored on its own volume
+   (`/mnt/sampleexportmongodb` on the node). If you use the old example or derived your deployment from it, **back up the
+   database before you apply the new one**, because applying it recreates the pod with an empty database:
+
+   ```bash
+   # Before the update
+   kubectl exec deployment/mse -c mongodb -- sh -c \
+     'mongodump -u mse -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --db Sample --archive' > mse.archive
+   # After the update, when the new pod is ready
+   kubectl exec -i deployment/mse -c mongodb -- sh -c \
+     'mongorestore -u mse -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --archive' < mse.archive
+   ```
 
 ## Setup
 
