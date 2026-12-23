@@ -112,6 +112,10 @@ before you update an existing installation:
    with `mongosh` first. The MSE container runs as UID `1654` with a read-only root filesystem, no capabilities and
    `allowPrivilegeEscalation: false`. Only the sample storage and `/tmp` (an `emptyDir` for buffered uploads) are writable.
 
+### MongoDB driver update
+
+1. **MongoDB 4.4 or newer is required**, because of the update of the MongoDB driver.
+
 ## Setup
 
 There are several methods to setup MSE in production or for testing.
@@ -127,8 +131,9 @@ exposed Mongodb gives everyone access to the sample meta data. Use `kubectl port
 Never expose a Mongodb without authentication, especially not via a NodePort or LoadBalancer.
 
 
-- All data will be stored here: `/mnt/sampleexportstorage`
+- Samples are stored here: `/mnt/sampleexportstorage`
   - The folder has to be created before the deployment
+- The database is stored here: `/mnt/sampleexportmongodb`
 - REST API will be reachable under: `http://{your k8s host}:32000`
 - Mongodb for meta-data is only reachable inside the pod and via `kubectl port-forward deployment/mse 27017:27017`
 
@@ -159,7 +164,7 @@ python3 ./src/FillMongoWithTestData/main.py -s "/mnt/sampleexportstorage" \
 # Fetch list with samples (set date to current)
 curl -u "testuser:somenicepassword" -X GET -k -i 'http://localhost:32000/v1/list?start=2020-09-23'
 
-# Remove all k8s resources (does not remove /mnt/sampleexportstorage)
+# Remove all k8s resources (does not remove /mnt/sampleexportstorage and /mnt/sampleexportmongodb)
 kubectl apply/delete -f k8s-deployment.yaml
 ```
 
