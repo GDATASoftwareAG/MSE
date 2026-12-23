@@ -23,8 +23,7 @@ spec:
     storage: 100Mi
   accessModes:
     - ReadWriteOnce
-  # Configure the path to the local storage where all samples
-  # and the Mongodb reside.
+  # Configure the path to the local storage where all samples reside.
   hostPath:
     path: "/mnt/sampleexportstorage"
 
@@ -42,6 +41,38 @@ spec:
       # Configure the capacity claimed by the app
       # for the sample storage
       storage: 100Mi
+
+---
+# Separate volume for the database, so that the MSE cannot access the database files.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mse-mongodb
+  labels:
+    type: local
+spec:
+  storageClassName: manual
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteOnce
+  hostPath:
+    path: "/mnt/sampleexportmongodb"
+    type: DirectoryOrCreate
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mse-mongodb
+spec:
+  storageClassName: manual
+  volumeName: mse-mongodb
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
 
 ---
 # Partner configuration of the example. The Docker image does not ship one.
@@ -69,6 +100,9 @@ metadata:
     app: mse
 spec:
   replicas: 1
+  # Two MongoDB instances must never use the same data directory, so stop the old pod before starting the new one.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: mse
@@ -89,6 +123,9 @@ spec:
         - name: mse-config
           configMap:
             name: mse-config
+        - name: mongodb-data
+          persistentVolumeClaim:
+            claimName: mse-mongodb
         # Writable scratch space (e.g. buffered uploads), because the root filesystem of the MSE is read-only.
         - name: mse-tmp
           emptyDir: {}
@@ -113,6 +150,31 @@ spec:
             - containerPort: 8080
               name: mse-http
               protocol: TCP
+          # Adjust to your load. The .NET runtime sizes its heap according to the memory limit.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          # "/" redirects to the API description and needs no credentials.
+          startupProbe:
+            httpGet:
+              path: /
+              port: mse-http
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /
+              port: mse-http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: mse-http
+            periodSeconds: 20
+            timeoutSeconds: 5
           # The secret "mse-secrets" is required. Create it before the deployment, see Readme.md:
           #   Token__Secret                signs the download tokens
           #   MongoDb__ConnectionString    connection string of the Mongodb including the credentials
@@ -156,9 +218,30 @@ spec:
           ports:
             - containerPort: 27017
               name: mongodb
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          # MongoDB only listens on the pod network after its initialization, so a TCP check is enough.
+          startupProbe:
+            tcpSocket:
+              port: mongodb
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: mongodb
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: mongodb
+            periodSeconds: 20
+            timeoutSeconds: 5
           volumeMounts:
-            - mountPath: "/mnt/sampleexportstorage/"
-              name: mse-storage
+            - mountPath: /data/db
+              name: mongodb-data
 
 ---
 apiVersion: v1
